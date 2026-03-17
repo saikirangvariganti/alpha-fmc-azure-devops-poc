@@ -1,0 +1,118 @@
+# AKS Cluster Configuration — Alpha FMC Azure DevOps POC
+# Kubernetes manifests for application deployment
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alphafmc-app
+  namespace: default
+  labels:
+    app: alphafmc-app
+    environment: production
+    managed-by: azure-devops
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: alphafmc-app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: alphafmc-app
+        version: "1.0"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: alphafmc-app-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: app
+          image: alphafmcacr.azurecr.io/alphafmc-app:latest
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            failureThreshold: 3
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: KeyVault__Uri
+              valueFrom:
+                secretKeyRef:
+                  name: alphafmc-secrets
+                  key: keyvault-uri
+          volumeMounts:
+            - name: secrets-store
+              mountPath: "/mnt/secrets-store"
+              readOnly: true
+      volumes:
+        - name: secrets-store
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: alphafmc-keyvault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: alphafmc-app
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alphafmc-app-svc
+  namespace: default
+  labels:
+    app: alphafmc-app
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+      name: http
+  selector:
+    app: alphafmc-app
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alphafmc-app-sa
+  namespace: default
+  annotations:
+    azure.workload.identity/client-id: "<MANAGED_IDENTITY_CLIENT_ID>"
+  labels:
+    azure.workload.identity/use: "true"

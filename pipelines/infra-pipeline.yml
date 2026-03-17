@@ -1,0 +1,83 @@
+# Azure DevOps Infrastructure Pipeline — ARM/Bicep Provisioning
+# Automated infrastructure deployment with validation and approval gates
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - infra/**
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: 'infra-variables'
+  - name: templateFile
+    value: 'infra/bicep/main.bicep'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate Infrastructure Templates'
+    jobs:
+      - job: ValidateTemplates
+        displayName: 'Validate ARM/Bicep'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Validate Bicep template'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az bicep build --file $(templateFile)
+                az deployment group validate \
+                  --resource-group $(resourceGroup) \
+                  --template-file $(templateFile) \
+                  --parameters @infra/bicep/parameters.$(environment).json
+
+          - task: AzureCLI@2
+            displayName: 'What-If analysis'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az deployment group what-if \
+                  --resource-group $(resourceGroup) \
+                  --template-file $(templateFile) \
+                  --parameters @infra/bicep/parameters.$(environment).json
+
+  - stage: DeployInfra
+    displayName: 'Deploy Infrastructure'
+    dependsOn: Validate
+    jobs:
+      - deployment: DeployAzureResources
+        displayName: 'Deploy Azure Resources'
+        environment: '$(environment)-infra'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: 'Deploy Bicep template'
+                  inputs:
+                    azureSubscription: '$(azureServiceConnection)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      az deployment group create \
+                        --resource-group $(resourceGroup) \
+                        --template-file $(templateFile) \
+                        --parameters @infra/bicep/parameters.$(environment).json \
+                        --name "deploy-$(Build.BuildId)"
+
+                - task: AzurePowerShell@5
+                  displayName: 'Post-deployment validation'
+                  inputs:
+                    azureSubscription: '$(azureServiceConnection)'
+                    ScriptType: 'FilePath'
+                    ScriptPath: 'scripts/Deploy-Infrastructure.ps1'
+                    ScriptArguments: '-ResourceGroup $(resourceGroup) -Validate'
+                    azurePowerShellVersion: 'LatestVersion'

@@ -1,0 +1,109 @@
+# Azure DevOps CI Pipeline — Multi-stage Build, Test, Security Scan
+# Designed for financial services consulting delivery
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    exclude:
+      - '*.md'
+      - docs/
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: 'common-variables'
+  - name: buildConfiguration
+    value: 'Release'
+  - name: dockerRegistry
+    value: '$(acrName).azurecr.io'
+
+stages:
+  - stage: Build
+    displayName: 'Build & Unit Test'
+    jobs:
+      - job: BuildApp
+        displayName: 'Build Application'
+        steps:
+          - task: UseDotNet@2
+            displayName: 'Install .NET SDK'
+            inputs:
+              packageType: 'sdk'
+              version: '8.x'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Restore packages'
+            inputs:
+              command: 'restore'
+              projects: '**/*.csproj'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Build solution'
+            inputs:
+              command: 'build'
+              projects: '**/*.csproj'
+              arguments: '--configuration $(buildConfiguration) --no-restore'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Run unit tests'
+            inputs:
+              command: 'test'
+              projects: '**/Tests/*.csproj'
+              arguments: '--configuration $(buildConfiguration) --collect:"XPlat Code Coverage"'
+
+          - task: PublishCodeCoverageResults@2
+            displayName: 'Publish code coverage'
+            inputs:
+              summaryFileLocation: '$(Agent.TempDirectory)/**/coverage.cobertura.xml'
+
+  - stage: SecurityScan
+    displayName: 'Security Scanning'
+    dependsOn: Build
+    jobs:
+      - job: SAST
+        displayName: 'Static Application Security Testing'
+        steps:
+          - task: CredScan@3
+            displayName: 'Credential Scanner'
+            inputs:
+              toolMajorVersion: 'V2'
+
+          - script: |
+              pip install bandit safety
+              bandit -r src/ -f json -o bandit-report.json || true
+              safety check --json > safety-report.json || true
+            displayName: 'Run SAST tools'
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish security reports'
+            inputs:
+              pathtoPublish: '$(Build.SourcesDirectory)/bandit-report.json'
+              artifactName: 'security-reports'
+
+  - stage: ContainerBuild
+    displayName: 'Container Build & Push'
+    dependsOn: SecurityScan
+    jobs:
+      - job: DockerBuild
+        displayName: 'Build and push container image'
+        steps:
+          - task: Docker@2
+            displayName: 'Build container image'
+            inputs:
+              containerRegistry: '$(dockerServiceConnection)'
+              repository: '$(imageName)'
+              command: 'buildAndPush'
+              Dockerfile: '**/Dockerfile'
+              tags: |
+                $(Build.BuildId)
+                latest
+
+          - task: AquaSecurity.aquasec.scanner.aqua@1
+            displayName: 'Container vulnerability scan'
+            inputs:
+              image: '$(dockerRegistry)/$(imageName):$(Build.BuildId)'
+              scanner: 'Trivy'
+            continueOnError: true

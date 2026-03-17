@@ -1,0 +1,96 @@
+# Helm Values — Alpha FMC Azure DevOps POC
+# Application deployment values for Helm chart
+
+replicaCount: 3
+
+image:
+  repository: alphafmcacr.azurecr.io/alphafmc-app
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+nameOverride: "alphafmc-app"
+fullnameOverride: "alphafmc-app"
+
+serviceAccount:
+  create: true
+  annotations:
+    azure.workload.identity/client-id: ""
+  name: "alphafmc-app-sa"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+  hosts:
+    - host: app.alphafmc.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: alphafmc-app-tls
+      hosts:
+        - app.alphafmc.example.com
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+livenessProbe:
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 30
+  periodSeconds: 10
+
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: http
+  initialDelaySeconds: 15
+  periodSeconds: 5
+
+env:
+  - name: ASPNETCORE_ENVIRONMENT
+    value: "Production"
+  - name: ApplicationInsights__ConnectionString
+    valueFrom:
+      secretKeyRef:
+        name: alphafmc-secrets
+        key: appinsights-connection-string
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    path: /metrics
